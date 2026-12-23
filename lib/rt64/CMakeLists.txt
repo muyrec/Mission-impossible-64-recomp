@@ -1,0 +1,688 @@
+cmake_minimum_required(VERSION 3.20)
+project(rt64 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+
+if (APPLE)
+    enable_language(OBJC OBJCXX)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15")
+endif()
+
+option(RT64_STATIC "Build RT64 as a static library" OFF)
+
+
+option(RT64_SDL_WINDOW_VULKAN "Build RT64 to expect an SDL Window outside of Windows" OFF)
+# Windows build cross-compiled with MinGW-w64: Vulkan only (no D3D12, no runtime DXC),
+# shaders compiled to SPIR-V by the Linux host DXC like the Linux and Android builds.
+option(RT64_VULKAN_ONLY "Windows: build without D3D12 and the DXC runtime" OFF)
+if (WIN32 AND NOT RT64_VULKAN_ONLY)
+    set(RT64_WIN_D3D12 TRUE)
+else()
+    set(RT64_WIN_D3D12 FALSE)
+endif()
+if (RT64_VULKAN_ONLY)
+    add_compile_definitions(RT64_VULKAN_ONLY)
+endif()
+
+if (NOT ${RT64_STATIC})
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
+function(preprocess INFILE OUTFILE OPTIONS)
+    if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            add_custom_command(OUTPUT ${OUTFILE}
+                COMMAND clang -x c -E -P ${INFILE} -o ${OUTFILE} ${OPTIONS}
+                DEPENDS ${INFILE})
+        else()
+            add_custom_command(OUTPUT ${OUTFILE}
+                COMMAND ${CMAKE_CXX_COMPILER} /Zs /EP ${INFILE} ${OPTIONS} > ${OUTFILE}
+                DEPENDS ${INFILE})
+        endif()
+    else()
+        add_custom_command(OUTPUT ${OUTFILE}
+            COMMAND ${CMAKE_CXX_COMPILER} -x c -E -P ${INFILE} -o ${OUTFILE} ${OPTIONS}
+            DEPENDS ${INFILE})
+    endif()
+endfunction()
+
+if (WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
+if (RT64_WIN_D3D12)
+    set (DXC "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc.exe")
+
+    # Dependencies that must be next to the DLL.
+    configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxcompiler.dll" "dxcompiler.dll" COPYONLY)
+    configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxil.dll" "dxil.dll" COPYONLY)
+elseif (APPLE)
+    if (CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        # find zlib and include in dyld path
+        find_library(ZLIB_LIBRARY NAMES z)
+        get_filename_component(ZLIB_PATH ${ZLIB_LIBRARY} DIRECTORY)
+
+        set (DXC "DYLD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64:${ZLIB_PATH}" "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc-macos")
+        set (SPIRVCROSS "DYLD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/spirv-cross/lib/x64:$ENV{DYLD_LIBRARY_PATH}" "${PROJECT_SOURCE_DIR}/src/contrib/spirv-cross/bin/x64/spirv-cross")
+    else()
+        set (DXC "DYLD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/arm64:${ZLIB_PATH}" "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/arm64/dxc-macos")
+        set (SPIRVCROSS "DYLD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/spirv-cross/lib/arm64:$ENV{DYLD_LIBRARY_PATH}" "${PROJECT_SOURCE_DIR}/src/contrib/spirv-cross/bin/arm64/spirv-cross")
+    endif()
+else()
+    # DXC is a build-time host tool that compiles HLSL to SPIR-V, so it must
+    # match the HOST architecture, not the target. When cross-compiling (e.g.
+    # for Android), CMAKE_SYSTEM_PROCESSOR is the target arch (aarch64), so key
+    # the selection off CMAKE_HOST_SYSTEM_PROCESSOR instead.
+    if (CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" OR CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "AMD64")
+        set (DXC "LD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64" "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc-linux")
+    else()
+        set (DXC "LD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/arm64" "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/arm64/dxc-linux")
+    endif()
+endif()
+
+set(ZSTD_LEGACY_SUPPORT OFF)
+set(ZSTD_BUILD_STATIC ON)
+set(ZSTD_BUILD_SHARED OFF)
+
+# file_to_c is a build-time host tool (embeds shader blobs into C arrays). When
+# cross-compiling for Android, building it with the NDK would produce an arm64
+# binary that cannot run on the build host, so instead use a prebuilt host
+# binary supplied via -DRT64_FILE_TO_C=/path/to/file_to_c.
+if (ANDROID OR RT64_VULKAN_ONLY)
+    if (NOT RT64_FILE_TO_C)
+        message(FATAL_ERROR "Cross-compiling for Android requires -DRT64_FILE_TO_C pointing at a host-built file_to_c binary.")
+    endif()
+    set(FILE_TO_C "${RT64_FILE_TO_C}")
+    set(FILE_TO_C_DEP "${RT64_FILE_TO_C}")
+else()
+    add_subdirectory(src/tools/file_to_c)
+    set(FILE_TO_C file_to_c)
+    set(FILE_TO_C_DEP file_to_c)
+endif()
+add_subdirectory(src/contrib/re-spirv)
+# nativefiledialog-extended is a desktop-only native file browser (GTK/Win32/Cocoa).
+# On Android, ROM selection is handled by the Java SAF launcher, so it is excluded.
+option(RT64_STUB_NFD "Replace the native file dialog with a headless stub (host test builds)" OFF)
+if (NOT ANDROID AND NOT RT64_STUB_NFD)
+    add_subdirectory(src/contrib/nativefiledialog-extended)
+elseif (RT64_STUB_NFD)
+    add_library(nfd STATIC "${RT64_NFD_STUB_SOURCE}")
+    target_include_directories(nfd PUBLIC "${PROJECT_SOURCE_DIR}/src/contrib/nativefiledialog-extended/src/include")
+endif()
+# zstd's dictBuilder uses qsort_r, which Android Bionic does not expose until
+# API 36. RT64 only needs zstd for runtime decompression (texture packs), so the
+# dictionary builder is disabled on Android. The zstd CLI (programs/) links
+# against the dictbuilder symbols and is a host-only tool we never ship, so it
+# is disabled too, otherwise a full `--build` fails at link time.
+if (ANDROID OR RT64_VULKAN_ONLY)
+    set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+endif()
+add_subdirectory(src/contrib/zstd/build/cmake)
+
+if (CMAKE_SYSTEM_NAME MATCHES "Linux" AND RT64_SDL_WINDOW_VULKAN)
+    set(PLUME_SDL_VULKAN_ENABLED TRUE)
+elseif (APPLE)
+    set(PLUME_APPLE_RETINA_ENABLED OFF)
+endif()
+
+add_subdirectory(src/contrib/plume)
+
+if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # Use /W4 for clang-cl, as -Wall maps to MSVC's /Wall which in turn maps to clang's -Weverything
+    if (CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+        add_compile_options(/W4)
+    else()
+        add_compile_options(-Wall -Wextra)
+    endif()
+    add_compile_options(-Wno-nullability-completeness -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -Wno-missing-field-initializers -Wno-switch -Wno-tautological-undefined-compare)
+    # imgui currently triggers some compiler warnings on clang 19 for function casts which leads to a failed build, so disable that warning on clang 19+
+    if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.0)
+        add_compile_options(-Wno-cast-function-type-mismatch)
+    endif()
+    if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 20.0)
+        add_compile_options(-Wno-deprecated-literal-operator -Wno-nontrivial-memcall)
+    endif()
+endif()
+
+set(ANDROID_PLATFORM android-24)
+set(ANDROID_ABI arm64-v8a)
+
+# For DXC
+set (DXC_COMMON_OPTS "-I${PROJECT_SOURCE_DIR}/src")
+set (DXC_DXIL_OPTS "-Wno-ignored-attributes")
+set (DXC_SPV_OPTS "-spirv" "-fspv-target-env=vulkan1.0" "-fvk-use-dx-layout")
+set (DXC_LB_OPTS "${DXC_COMMON_OPTS}" "-D" "LIBRARY" "-T" "lib_6_3")
+set (DXC_PS_OPTS "${DXC_COMMON_OPTS}" "-E" "PSMain" "-T ps_6_3")
+set (DXC_VS_OPTS "${DXC_COMMON_OPTS}" "-E" "VSMain" "-T vs_6_3" "-fvk-invert-y")
+set (DXC_CS_OPTS "${DXC_COMMON_OPTS}" "-E" "CSMain" "-T cs_6_3")
+set (DXC_GS_OPTS "${DXC_COMMON_OPTS}" "-E" "GSMain" "-T gs_6_3")
+set (DXC_RT_OPTS "${DXC_COMMON_OPTS}" "-D" "RT_SHADER" "-T" "lib_6_3" "-fspv-target-env=vulkan1.1spirv1.4" "-fspv-extension=SPV_KHR_ray_tracing" "-fspv-extension=SPV_EXT_descriptor_indexing")
+
+# Adreno 6xx compatibility: the Qualcomm Vulkan compiler (driver 0746, frozen
+# 2023) fails to link a compute shader that still contains a non-inlined
+# OpFunctionCall ("Failed to link shaders" / VK_ERROR_UNKNOWN from
+# vkCreateComputePipelines), even though the SPIR-V is valid and links on desktop
+# drivers. The framebuffer compute shaders are compiled at -O0 (a load-bearing
+# workaround for a separate DXC codegen bug in EndianSwapUINT*), which leaves real
+# helper calls un-inlined. We therefore run a uniform spirv-opt inline pass over
+# every compute shader after DXC and validate the result in the same rule, so a
+# bad pass interaction can never ship silently. The pass is a no-op on shaders DXC
+# already fully inlined, costs milliseconds, and regression-proofs any helper
+# function added to a compute shader later. Only wired on Android (the affected
+# target); desktop keeps DXC output verbatim.
+if (ANDROID)
+    file(GLOB RT64_SHADER_TOOLS_DIRS "${ANDROID_NDK}/shader-tools/*")
+    find_program(SPIRV_OPT NAMES spirv-opt HINTS ${RT64_SHADER_TOOLS_DIRS} REQUIRED)
+    find_program(SPIRV_VAL NAMES spirv-val HINTS ${RT64_SHADER_TOOLS_DIRS} REQUIRED)
+    message(STATUS "RT64 Adreno compute-shader inline pass: ${SPIRV_OPT}")
+    # --skip-block-layout applies to spirv-opt's built-in input-validation pass;
+    # see the spirv-val note in build_shader_spirv_impl for why the DX layout is
+    # relaxed. spirv-opt otherwise rejects the -fvk-use-dx-layout StructuredBuffers.
+    set(RT64_SPIRV_INLINE_PASSES --skip-block-layout --eliminate-dead-branches --merge-return --inline-entry-points-exhaustive --eliminate-dead-functions)
+endif()
+
+function(build_shader_spirv_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
+    add_custom_command(OUTPUT ${OUTNAME}.spv
+        COMMAND ${DXC} ${DXC_SPV_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.spv
+        DEPENDS ${FILENAME})
+    # RT64_SPIRV_POST_OPT is set by build_compute_shader (CMake dynamic scoping
+    # makes it visible here). See the Adreno 6xx note above.
+    if (ANDROID AND RT64_SPIRV_POST_OPT)
+        # --skip-block-layout: these shaders are compiled with -fvk-use-dx-layout
+        # (DX-style struct packing), which intentionally diverges from Vulkan's
+        # standard block-layout rules; RT64 declares matching descriptor layouts and
+        # they run correctly on-device. spirv-val here is a guard that the inline
+        # pass did not corrupt the module, not a re-check of the layout contract.
+        add_custom_command(OUTPUT ${OUTNAME}.opt.spv
+            COMMAND ${SPIRV_OPT} ${RT64_SPIRV_INLINE_PASSES} ${OUTNAME}.spv -o ${OUTNAME}.opt.spv
+            COMMAND ${SPIRV_VAL} --target-env vulkan1.0 --skip-block-layout ${OUTNAME}.opt.spv
+            DEPENDS ${OUTNAME}.spv)
+        set(RT64_SPIRV_BLOB ${OUTNAME}.opt.spv)
+    else()
+        set(RT64_SPIRV_BLOB ${OUTNAME}.spv)
+    endif()
+    add_custom_command(OUTPUT ${OUTNAME}.spirv.c
+        COMMAND ${FILE_TO_C} ${RT64_SPIRV_BLOB} ${TARGET_NAME}BlobSPIRV ${OUTNAME}.spirv.c ${OUTNAME}.spirv.h
+        DEPENDS ${RT64_SPIRV_BLOB} ${FILE_TO_C_DEP}
+        BYPRODUCTS ${OUTNAME}.spirv.h)
+    target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.spirv.c)
+endfunction()
+
+function(build_shader_dxil_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
+    add_custom_command(OUTPUT ${OUTNAME}.dxil
+        COMMAND ${DXC} ${DXC_DXIL_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.dxil
+        DEPENDS ${FILENAME})
+    add_custom_command(OUTPUT ${OUTNAME}.dxil.c
+        COMMAND ${FILE_TO_C} ${OUTNAME}.dxil ${TARGET_NAME}BlobDXIL ${OUTNAME}.dxil.c ${OUTNAME}.dxil.h
+        DEPENDS ${OUTNAME}.dxil ${FILE_TO_C_DEP}
+        BYPRODUCTS ${OUTNAME}.dxil.h)
+    target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.dxil.c)
+endfunction()
+
+function(build_shader_msl_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
+    add_custom_command(OUTPUT ${OUTNAME}.spv
+            COMMAND ${DXC} ${DXC_SPV_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.spv
+            DEPENDS ${FILENAME})
+    add_custom_command(OUTPUT ${OUTNAME}.metal
+            COMMAND spirv_cross_msl ${OUTNAME}.spv ${OUTNAME}.metal
+            DEPENDS ${OUTNAME}.spv spirv_cross_msl)
+    add_custom_command(OUTPUT ${OUTNAME}.ir
+            COMMAND xcrun -sdk macosx metal -o ${OUTNAME}.ir -c ${OUTNAME}.metal $<$<CONFIG:Debug>:-frecord-sources>
+            DEPENDS ${OUTNAME}.metal)
+    add_custom_command(OUTPUT ${OUTNAME}.metallib
+            COMMAND xcrun -sdk macosx metallib ${OUTNAME}.ir -o ${OUTNAME}.metallib
+            DEPENDS ${OUTNAME}.ir)
+    add_custom_command(OUTPUT ${OUTNAME}.metal.c
+            COMMAND ${FILE_TO_C} ${OUTNAME}.metallib ${TARGET_NAME}BlobMSL ${OUTNAME}.metal.c ${OUTNAME}.metal.h
+            DEPENDS ${OUTNAME}.metallib ${FILE_TO_C_DEP}
+            BYPRODUCTS ${OUTNAME}.metal.h)
+    target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.metal.c)
+endfunction()
+
+function(build_shader TARGETOBJ SHADERNAME OPTIONS)
+    set(FILENAME "${PROJECT_SOURCE_DIR}/${SHADERNAME}")
+    if (${ARGC} GREATER 3)
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${ARGV3}")
+    else()
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${SHADERNAME}")
+    endif()
+    # Get any optional compiler args passed to this function
+    if (${ARGC} GREATER 4)
+        set(EXTRA_ARGS "${ARGN}")
+        list(REMOVE_AT EXTRA_ARGS 0)
+    endif()
+    cmake_path(GET OUTNAME STEM TARGET_NAME)
+    cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
+    file(MAKE_DIRECTORY ${OUTPUT_DIR})
+    # Compile DXIL shader binaries if building on Windows
+    if (RT64_WIN_D3D12)
+        build_shader_dxil_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+    endif()
+    # Compile Metal shader binaries if building on macOS
+    if (APPLE)
+        build_shader_msl_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+    endif()
+    build_shader_spirv_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+endfunction()
+
+function(build_shader_dxil TARGETOBJ SHADERNAME OPTIONS)
+    set(FILENAME "${PROJECT_SOURCE_DIR}/${SHADERNAME}")
+    if (${ARGC} GREATER 3)
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${ARGV3}")
+    else()
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${SHADERNAME}")
+    endif()
+    # Get any optional compiler args passed to this function
+    if (${ARGC} GREATER 4)
+        set(EXTRA_ARGS "${ARGN}")
+        list(REMOVE_AT EXTRA_ARGS 0)
+    endif()
+    cmake_path(GET OUTNAME STEM TARGET_NAME)
+    cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
+    file(MAKE_DIRECTORY ${OUTPUT_DIR})
+    # Compile DXIL shader binaries if building on Windows
+    build_shader_dxil_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+endfunction()
+
+function(build_shader_spirv TARGETOBJ SHADERNAME OPTIONS)
+    set(FILENAME "${PROJECT_SOURCE_DIR}/${SHADERNAME}")
+    if (${ARGC} GREATER 3)
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${ARGV3}")
+    else()
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${SHADERNAME}")
+    endif()
+    # Get any optional compiler args passed to this function
+    if (${ARGC} GREATER 4)
+        set(EXTRA_ARGS "${ARGN}")
+        list(REMOVE_AT EXTRA_ARGS 0)
+    endif()
+    cmake_path(GET OUTNAME STEM TARGET_NAME)
+    cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
+    file(MAKE_DIRECTORY ${OUTPUT_DIR})
+    build_shader_spirv_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+endfunction()
+
+function(build_shader_msl TARGETOBJ SHADERNAME OPTIONS)
+    set(FILENAME "${PROJECT_SOURCE_DIR}/${SHADERNAME}")
+    if (${ARGC} GREATER 3)
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${ARGV3}")
+    else()
+        set(OUTNAME "${CMAKE_BINARY_DIR}/${SHADERNAME}")
+    endif()
+    # Get any optional compiler args passed to this function
+    if (${ARGC} GREATER 4)
+        set(EXTRA_ARGS "${ARGN}")
+        list(REMOVE_AT EXTRA_ARGS 0)
+    endif()
+    cmake_path(GET OUTNAME STEM TARGET_NAME)
+    cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
+    file(MAKE_DIRECTORY ${OUTPUT_DIR})
+    build_shader_msl_impl(${TARGETOBJ} ${FILENAME} ${TARGET_NAME} ${OUTNAME} ${OPTIONS} ${EXTRA_ARGS})
+endfunction()
+
+function(preprocess_shader TARGETOBJ SHADERNAME)
+    set(FILENAME "${PROJECT_SOURCE_DIR}/${SHADERNAME}")
+    set(OUTNAME "${CMAKE_BINARY_DIR}/${SHADERNAME}")
+    cmake_path(GET SHADERNAME STEM TARGET_NAME)
+    cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
+    preprocess(${FILENAME} ${OUTNAME}.rw ${DXC_COMMON_OPTS})
+    add_custom_command(OUTPUT ${OUTNAME}.rw.c
+        COMMAND ${FILE_TO_C} ${OUTNAME}.rw ${TARGET_NAME}Text ${OUTNAME}.rw.c ${OUTNAME}.rw.h
+        DEPENDS ${OUTNAME}.rw ${FILE_TO_C_DEP}
+        BYPRODUCTS ${OUTNAME}.rw.h)
+    file(MAKE_DIRECTORY ${OUTPUT_DIR})
+    target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.rw.c)
+endfunction()
+
+function(build_library_shader TARGETOBJ SHADERNAME)
+    build_shader_dxil(${TARGETOBJ} ${SHADERNAME} "${DXC_LB_OPTS}" ${ARGN})
+endfunction()
+
+function(build_pixel_shader TARGETOBJ SHADERNAME)
+    build_shader(${TARGETOBJ} ${SHADERNAME} "${DXC_PS_OPTS}" ${ARGN})
+endfunction()
+
+function(build_vertex_shader TARGETOBJ SHADERNAME)
+    build_shader(${TARGETOBJ} ${SHADERNAME} "${DXC_VS_OPTS}" ${ARGN})
+endfunction()
+
+function(build_pixel_shader_spec_constants TARGETOBJ SHADERNAME)
+    build_shader_spirv(${TARGETOBJ} ${SHADERNAME} "${DXC_PS_OPTS}" ${ARGN})
+    if (APPLE)
+        build_shader_msl(${TARGETOBJ} ${SHADERNAME} "${DXC_PS_OPTS}" ${ARGN})
+    endif()
+endfunction()
+
+function(build_vertex_shader_spec_constants TARGETOBJ SHADERNAME)
+    build_shader_spirv(${TARGETOBJ} ${SHADERNAME} "${DXC_VS_OPTS}" ${ARGN})
+    if (APPLE)
+        build_shader_msl(${TARGETOBJ} ${SHADERNAME} "${DXC_VS_OPTS}" ${ARGN})
+    endif()
+endfunction()
+
+function(build_compute_shader TARGETOBJ SHADERNAME)
+    # Enable the Adreno 6xx force-inline + validate pass for compute shaders only
+    # (see build_shader_spirv_impl). Raster/RT shaders link fine unmodified.
+    set(RT64_SPIRV_POST_OPT TRUE)
+    build_shader(${TARGETOBJ} ${SHADERNAME} "${DXC_CS_OPTS}" ${ARGN})
+endfunction()
+
+function(build_ray_shader TARGETOBJ SHADERNAME)
+    build_shader(${TARGETOBJ} ${SHADERNAME} "${DXC_RT_OPTS}" ${ARGN})
+endfunction()
+
+# Point cmake at src/contrib/mupen64plus-win32-deps/SDL2-2.26.3 for SDL2 on windows, look for an installed package on other systems
+if (RT64_VULKAN_ONLY)
+    # SDL2_INCLUDE_DIRS and SDL2_LIBRARIES come from the parent project
+elseif (WIN32)
+    set(SDL2_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-win32-deps/SDL2-2.26.3/include")
+    set(SDL2_LIBRARIES "SDL2" "SDL2main")
+    link_directories("${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-win32-deps/SDL2-2.26.3/lib/x64")
+elseif(ANDROID)
+    # Android has no system SDL2; fetch and build it as part of the NDK build.
+    # SDL2's Android backend supplies the ANativeWindow (via SDLActivity) and
+    # handles input/audio. Plume still creates the Vulkan surface natively from
+    # the ANativeWindow (vkCreateAndroidSurfaceKHR), so PLUME_SDL_VULKAN_ENABLED
+    # stays off here.
+    include(FetchContent)
+    FetchContent_Declare(
+        SDL2
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-2.32.8
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL2)
+    set(SDL2_INCLUDE_DIRS "${SDL2_SOURCE_DIR}/include")
+    set(SDL2_LIBRARIES SDL2)
+else()
+    find_package(SDL2 REQUIRED)
+endif()
+
+message(STATUS "${SDL2_INCLUDE_DIRS} ${SDL2_LIBRARIES}")
+
+add_compile_definitions(
+    HLSL_CPU
+    FFX_GCC
+    IMGUI_IMPL_VULKAN_NO_PROTOTYPES
+)
+
+if (CMAKE_SYSTEM_NAME MATCHES "Linux" AND RT64_SDL_WINDOW_VULKAN)
+    add_compile_definitions("PLUME_SDL_VULKAN_ENABLED")
+    add_compile_definitions("RT64_SDL_WINDOW_VULKAN")
+endif()
+
+set (SOURCES
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_common.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_device_workarounds.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_dynamic_libraries.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_elapsed_timer.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_emulator_configuration.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_enhancement_configuration.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_filesystem_zip.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_load_types.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_mapped_file.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_math.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_profiling_timer.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_replacement_database.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_thread.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_timer.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_user_configuration.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/rt64_user_paths.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3d.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dex.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dex2.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dgolden.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dpd.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dwave.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dzex2.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_l3dex2.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_rdp.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_s2dex.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_s2dex2.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_extended.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/gui/rt64_camera_controller.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gui/rt64_debugger_inspector.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gui/rt64_file_dialog.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gui/rt64_inspector.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_application.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_application_window.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_color_converter.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_command_warning.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_draw_call.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_framebuffer.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_framebuffer_changes.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_framebuffer_manager.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_framebuffer_pair.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_framebuffer_storage.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_game_frame.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_interpreter.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_light_manager.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_present_queue.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_projection.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_rdp.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_rdp_tmem.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_rigid_body.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_rsp.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_state.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_vi.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_workload.cpp"
+    "${PROJECT_SOURCE_DIR}/src/hle/rt64_workload_queue.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/imgui/imgui_impl_sdl2_custom.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_buffer_uploader.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_framebuffer_renderer.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_geometry_mode.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_look_at_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_native_target.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_optimus.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_projection_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_raster_shader.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_raster_shader_cache.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_render_target.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_render_target_manager.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_render_worker.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_rsp_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_shader_common.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_shader_compiler.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_shader_library.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_texture_cache.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_tile_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_transform_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_upscaler.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_vertex_processor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_vi_renderer.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset.cpp"
+    "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset_draw_call.cpp"
+    "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset_light.cpp"
+    "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset_material.cpp"
+    "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset_scene.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/shared/rt64_hlsl_json.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/rhi/rt64_render_hooks.cpp"
+
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_demo.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_draw.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_tables.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_widgets.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_vulkan.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/im3d/im3d.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/implot/implot.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/implot/implot_demo.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/implot/implot_items.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/miniz/miniz.c"
+)
+
+include_directories(
+    "${SDL2_INCLUDE_DIRS}"
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/contrib"
+    "${PROJECT_SOURCE_DIR}/src/contrib/plume"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui"
+    "${PROJECT_SOURCE_DIR}/src/contrib/hlslpp/include"
+    "${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-core/src/api"
+)
+
+if (NOT ANDROID)
+    include_directories("${PROJECT_SOURCE_DIR}/src/contrib/nativefiledialog-extended/src/include")
+endif()
+
+if (RT64_WIN_D3D12)
+    # DXC only needs to be included during runtime for Windows.
+    include_directories("${PROJECT_SOURCE_DIR}/src/contrib/dxc/inc")
+endif()
+
+if (${RT64_STATIC})
+    add_library(rt64 STATIC ${SOURCES})
+else()
+    add_library(rt64 SHARED ${SOURCES})
+endif()
+
+set_target_properties(rt64 PROPERTIES OUTPUT_NAME "rt64")
+set_target_properties(rt64 PROPERTIES PREFIX "")
+
+# Add common libraries.
+target_link_libraries(rt64 re-spirv)
+if (NOT ANDROID)
+    target_link_libraries(rt64 nfd)
+endif()
+target_link_libraries(rt64 libzstd_static)
+target_link_libraries(rt64 plume)
+
+# Add tools.
+if (NOT RT64_VULKAN_ONLY)
+    add_subdirectory(src/tools/texture_hasher)
+    add_subdirectory(src/tools/texture_packer)
+endif()
+
+# Add any Apple-specific source files and libraries
+if (APPLE)
+    add_subdirectory(src/tools/spirv_cross_msl)
+
+    target_sources(rt64 PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/apple/rt64_apple.mm"
+    )
+    target_include_directories(rt64 PRIVATE "${PROJECT_SOURCE_DIR}/src/contrib/metal-cpp")
+    target_link_libraries(rt64 "-framework Metal -framework QuartzCore -framework CoreGraphics -framework IOKit")
+endif()
+
+# Add any Windows-specific source files and libraries
+if (RT64_VULKAN_ONLY)
+    target_sources(rt64 PRIVATE "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_win32.cpp")
+    target_link_libraries(rt64 dwmapi)
+    target_include_directories(rt64 PRIVATE ${zstd_SOURCE_DIR}/lib)
+elseif (WIN32)
+    target_sources(rt64 PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_dx12.cpp"
+        "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_win32.cpp"
+    )
+    target_link_libraries(rt64
+        delayimp.lib
+        D3D12
+        DXGI
+        Shcore.lib
+        ${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64/dxcompiler.lib)
+
+    target_include_directories(rt64 PRIVATE ${zstd_SOURCE_DIR}/lib)
+endif()
+
+target_link_directories(rt64 PRIVATE ${PROJECT_SOURCE_DIR}/src/contrib/dxc)
+
+if (NOT ANDROID)
+    target_link_libraries(rt64 ${SDL2_LIBRARIES})
+endif()
+
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+    if (NOT RT64_SDL_WINDOW_VULKAN)
+        find_package(X11 REQUIRED)
+        target_include_directories(rt64 PUBLIC ${X11_INCLUDE_DIR} ${X11_Xrandr_INCLUDE_PATH})
+        target_link_libraries(rt64 ${X11_LIBRARIES} ${X11_Xrandr_LIB})
+    endif()
+endif()
+
+preprocess_shader(rt64 "src/shaders/RenderParams.hlsli")
+
+if (RT64_WIN_D3D12)
+    build_library_shader(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSLibrary.hlsl")
+    build_library_shader(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSLibraryMS.hlsl" "-D MULTISAMPLING")
+    build_library_shader(rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSLibrary.hlsl")
+endif()
+
+build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamic.hlsl" "-D DYNAMIC_RENDER_PARAMS")
+build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamicMS.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D MULTISAMPLING")
+build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstant.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS")
+build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING")
+build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
+build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING")
+
+# Single source blending fallback for Vulkan devices without the dualSrcBlend feature (all Mali
+# GPUs, some older desktop drivers). Selected at runtime from RenderDeviceCapabilities::dualSrcBlend,
+# so devices that do support dual source blending keep using the shaders above unchanged.
+# SPIR-V only: D3D12 and Metal always report dual source blending as supported.
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicNoDualSrc.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicMSNoDualSrc.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantNoDualSrc.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantMSNoDualSrc.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatNoDualSrc.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D NO_DUAL_SRC_BLEND")
+build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatMSNoDualSrc.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+
+build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamic.hlsl" "-D DYNAMIC_RENDER_PARAMS")
+build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstant.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS")
+build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
+build_compute_shader(rt64 "src/shaders/FbChangesClearCS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/FbChangesDrawColorPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/FbChangesDrawDepthPS.hlsl")
+build_compute_shader(rt64 "src/shaders/FbReadAnyChangesCS.hlsl" "src/shaders/FbReadAnyChangesCS.hlsl" "-O0")
+build_compute_shader(rt64 "src/shaders/FbReinterpretCS.hlsl" "src/shaders/FbReinterpretCS.hlsl" "-O0")
+build_compute_shader(rt64 "src/shaders/FbReadAnyFullCS.hlsl" "src/shaders/FbReadAnyFullCS.hlsl" "-O0")
+build_compute_shader(rt64 "src/shaders/FbWriteColorCS.hlsl" "src/shaders/FbWriteColorCS.hlsl" "-O0")
+build_compute_shader(rt64 "src/shaders/FbWriteDepthCS.hlsl")
+build_compute_shader(rt64 "src/shaders/FbWriteDepthCS.hlsl" "src/shaders/FbWriteDepthCSMS.hlsl" "-D MULTISAMPLING")
+build_compute_shader(rt64 "src/shaders/GaussianFilterRGB3x3CS.hlsl")
+build_compute_shader(rt64 "src/shaders/BoxFilterCS.hlsl")
+build_compute_shader(rt64 "src/shaders/BicubicScalingCS.hlsl")
+build_compute_shader(rt64 "src/shaders/HistogramAverageCS.hlsl")
+build_compute_shader(rt64 "src/shaders/HistogramClearCS.hlsl")
+build_compute_shader(rt64 "src/shaders/HistogramSetCS.hlsl")
+build_compute_shader(rt64 "src/shaders/IdleCS.hlsl")
+build_compute_shader(rt64 "src/shaders/LuminanceHistogramCS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseAddPS.hlsl" "-D ADD_MODE")
+build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseSubPS.hlsl" "-D SUB_MODE")
+build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseSubNegativePS.hlsl" "-D SUB_MODE" "-D NEGATIVE_MODE")
+build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
+build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
+build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
+build_compute_shader(rt64 "src/shaders/RSPSmoothNormalCS.hlsl")
+build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
+build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl" "src/shaders/RtCopyColorToDepth2XPS.hlsl" "-D SAMPLES_2X")
+build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl" "src/shaders/RtCopyColorToDepth4XPS.hlsl" "-D SAMPLES_4X")
+build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl" "src/shaders/RtCopyColorToDepth8XPS.hlsl" "-D SAMPLES_8X")
+build_pixel_shader(  rt64 "src/shaders/RtCopyDepthToColorPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/RtCopyDepthToColorPS.hlsl" "src/shaders/RtCopyDepthToColor2XPS.hlsl" "-D SAMPLES_2X")
+build_pixel_shader(  rt64 "src/shaders/RtCopyDepthToColorPS.hlsl" "src/shaders/RtCopyDepthToColor4XPS.hlsl" "-D SAMPLES_4X")
+build_pixel_shader(  rt64 "src/shaders/RtCopyDepthToColorPS.hlsl" "src/shaders/RtCopyDepthToColor8XPS.hlsl" "-D SAMPLES_8X")
+build_pixel_shader(  rt64 "src/shaders/TextureCopyPS.hlsl")
+build_compute_shader(rt64 "src/shaders/TextureDecodeCS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples2XPS.hlsl" "-D SAMPLES_2X")
+build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples4XPS.hlsl" "-D SAMPLES_4X")
+build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples8XPS.hlsl" "-D SAMPLES_8X")
+build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSRegular.hlsl")
+build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
+build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
+build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/DebugPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/Im3DPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/PostProcessPS.hlsl")
+
+target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/src)
+

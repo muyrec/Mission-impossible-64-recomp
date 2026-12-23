@@ -1,0 +1,69 @@
+# N64Recomp config for Mission: Impossible (USA). Contains no game data.
+[input]
+entrypoint = 0x80000400
+output_func_path = "RecompiledFuncs"
+symbols_file_path = "mi64.us.syms.toml"
+rom_file_path = "mi64.us.z64"
+
+[patches]
+stubs = []
+# libultra exception/thread-dispatch internals (replaced by the runtime)
+ignored = [
+    "func_8007A224", "func_8007A314", "func_8007A41C", "func_8007A474",
+]
+
+# The game thread spins on the retrace counter (D_800A1F3C) waiting for the
+# retrace thread to bump it. Under the recompiled runtime only one game thread
+# runs at a time, so the spin must give the retrace thread a chance to run.
+[[patches.hook]]
+func = "func_8006C31C"
+before_vram = 0x8006C324
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+# Same problem for the graphics-buffer sync flags (D_800A1F39[], D_800A1F3A):
+# yield only while the flag is still set, so a normal call costs nothing.
+[[patches.hook]]
+func = "func_8006C058"
+before_vram = 0x8006C058
+text = "    { extern void yield_self_1ms(uint8_t* rdram); if (MEM_BU(0x1F39 + MEM_BU(0x1F38, (gpr)(int32_t)0x800A0000), (gpr)(int32_t)0x800A0000) != 0) yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_8006C2F0"
+before_vram = 0x8006C2F0
+text = "    { extern void yield_self_1ms(uint8_t* rdram); if (MEM_BU(0x1F39, (gpr)(int32_t)0x800A0000) != 0 || MEM_BU(0x1F3A, (gpr)(int32_t)0x800A0000) != 0) yield_self_1ms(rdram); }"
+
+# "Stop music and wait until every channel is silent": let the audio thread run.
+[[patches.hook]]
+func = "func_8000D4B4"
+before_vram = 0x8000D4DC
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_8000D50C"
+before_vram = 0x8000D534
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_8000D5B0"
+before_vram = 0x8000D5FC
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_8000D5B0"
+before_vram = 0x8000D660
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_8000D798"
+before_vram = 0x8000D7DC
+text = "    { extern void yield_self_1ms(uint8_t* rdram); yield_self_1ms(rdram); }"
+
+[[patches.hook]]
+func = "func_80068CF0"
+before_vram = 0x80068CF0
+text = "    { extern void mi64_file_load_begin(uint8_t* rdram, recomp_context* ctx); mi64_file_load_begin(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_80068CF0"
+before_vram = 0x80068E7C
+text = "    { extern void mi64_file_load_end(uint8_t* rdram, recomp_context* ctx); mi64_file_load_end(rdram, ctx); }"

@@ -1,0 +1,42 @@
+# ---- Game data: never commit these ----
+# Your ROM (any format)
+*.z64
+*.n64
+*.v64
+*.rom
+*.elf
+# Code generated from the ROM by N64Recomp / RSPRecomp
+/RecompiledFuncs/*
+!/RecompiledFuncs/.gitkeep
+/RecompiledPatches/
+/rsp/*.cpp
+/patches/overlay_relocs.h
+# Save files and dumps
+*.bin
+*.sav
+*.eep
+
+# ---- Signing keys ----
+*.keystore
+*.jks
+
+# ---- Build output ----
+/build*/
+/out/
+/android/out/
+/android/app/build/
+/android/.gradle/
+/android/local.properties
+*.apk
+*.o
+*.obj
+compile_commands.json
+
+# ---- Editors ----
+.vscode/
+.vs/
+.idea/
+imgui.ini
+rt64.log
+node_modules/
+/third_party/
