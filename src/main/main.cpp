@@ -71,7 +71,7 @@ extern "C" void mi64_set_level_patch_path(const char*);
 // Defined by the build from the release tag (see CMakeLists.txt / build.gradle).
 // The fallback only applies to local host builds that don't pass it in.
 #ifndef GOEMON_VERSION_STRING
-#define GOEMON_VERSION_STRING "1.0.0-dev"
+#define GOEMON_VERSION_STRING "1.1.0"
 #endif
 const std::string version_string = GOEMON_VERSION_STRING;
 
@@ -375,13 +375,92 @@ void reset_audio(uint32_t output_freq) {
     update_audio_converter();
 }
 
-// extern RspUcodeFunc njpgdspMain;
+#ifdef MI64_LIVE
+// The audio microcode is interpreted from the game's memory (rsp_interp.cpp); the app contains none of it.
+RspExitReason mi64_audio_task(uint8_t* rdram, uint32_t ucode_addr);
+#define MI64_AUDIO_UCODE mi64_audio_task
+#elif defined(MI64_AUDIO_COMPARE)
+// Development aid (MI64_LIVE=OFF, MI64_AUDIO_COMPARE=ON): runs each audio task through both the
+// microcode recompiled from the ROM (rsp/aspMain.cpp) and the interpreter (rsp_interp.cpp), in
+// separate copies of memory, and reports differences. The game keeps the interpreter's result.
 extern RspUcodeFunc aspMain;
+RspExitReason mi64_audio_task(uint8_t* rdram, uint32_t ucode_addr);
+static RspExitReason mi64_audio_compare(uint8_t* rdram, uint32_t ucode_addr) {
+    constexpr size_t RAM = 8 << 20, N = RAM / 2;
+    static std::vector<int16_t> lw(N), hw(N), lb(N), hb(N); static std::vector<uint8_t> lo(N), ho(N);
+    static uint8_t dmem_task[0x1000];
+    static int tasks = 0, bad = 0, worst = 0;
+    int16_t* real = (int16_t*)rdram;
+    for (size_t i = 0; i < N; i++) { int16_t v = real[i]; if (!lo[i]) lw[i] = v; if (!ho[i]) hw[i] = v; }
+    lb = lw; hb = hw;
+    memcpy(dmem_task, dmem, 0x1000);
+    RspExitReason r = aspMain((uint8_t*)lw.data(), ucode_addr);
+    memcpy(dmem, dmem_task, 0x1000);
+    mi64_audio_task((uint8_t*)hw.data(), ucode_addr);
+    // The two players save their per-voice state (ADPCM, resampler, envelope, filter) in different
+    // layouts, so those state blocks are left out of the comparison: only sound output is compared.
+    static std::vector<uint8_t> is_state(N);
+    uint32_t out_addr = 0, out_size = 0;
+    {
+        const OSTask* t = (const OSTask*)&dmem_task[0xFC0];
+        uint32_t ptr = (uint32_t)(uintptr_t)t->t.data_ptr & 0xFFFFFF, size = t->t.data_size;
+        for (uint32_t i = 0; i + 8 <= size && ptr + i + 8 <= RAM; i += 8) {
+            uint32_t w0 = *(uint32_t*)((uint8_t*)lb.data() + ptr + i), w1 = *(uint32_t*)((uint8_t*)lb.data() + ptr + i + 4);
+            uint32_t op = w0 >> 24;
+            if (op == 0x08) out_size = w1 & 0xFFFF;      // SETBUFF: count of the next load/save
+            if (op == 0x06) out_addr = w1 & 0xFFFFFF;    // SAVEBUFF: the last one is the final output
+            if (op == 0x01 || op == 0x03 || op == 0x05 || op == 0x0E) {
+                uint32_t a = w1 & 0xFFFFFF;   // segment 0 addresses only (as used by this game)
+                for (uint32_t k = 0; k < 0x50 && a + k < RAM; k += 2) is_state[(a + k) / 2] = 1;
+            }
+        }
+    }
+    {
+        static double sig = 0, err = 0, lh = 0, hh = 0, err1 = 0; static int n = 0;
+        for (uint32_t k = 0; k < out_size && out_addr + k < RAM; k += 2) {
+            size_t i = (out_addr + k) / 2; double e = (double)lw[i] - hw[i]; sig += (double)lw[i] * lw[i]; err += e * e;
+            lh += (double)lw[i] * hw[i]; hh += (double)hw[i] * hw[i];
+            if (k >= 4) { double e1 = (double)lw[i] - hw[i - 2]; err1 += e1 * e1; }
+        }
+        if (++n % 500 == 0) fprintf(stderr, "audio compare: final output signal-to-difference %.1f dB, gain %.4f, shifted %.1f dB\n",
+            10 * std::log10(sig / std::max(err, 1.0)), lh / std::max(hh, 1.0), 10 * std::log10(sig / std::max(err1, 1.0)));
+    }
+    size_t diff = 0; int maxd = 0;
+    for (size_t i = 0; i < N; i++) {
+        bool lwr = lw[i] != lb[i], hwr = hw[i] != hb[i];
+        if (lwr) lo[i] = 1;
+        if (hwr) { ho[i] = 1; real[i] = hw[i]; }
+        if ((lwr || hwr) && !is_state[i]) {
+            static double sig = 0, err = 0; static long n = 0;
+            double e = (double)lw[i] - hw[i]; sig += (double)lw[i] * lw[i]; err += e * e;
+            if (++n % 2000000 == 0) fprintf(stderr, "audio compare: signal-to-difference %.1f dB\n", 10 * std::log10(sig / std::max(err, 1.0)));
+        }
+        if ((lwr || hwr) && lw[i] != hw[i] && !is_state[i]) { diff++; maxd = std::max(maxd, std::abs(lw[i] - hw[i])); }
+    }
+    tasks++; if (diff) bad++;
+    static bool dumped = false;
+    if (diff && !dumped && getenv("MI64_AUDIO_DUMP")) { dumped = true;
+        FILE* f = fopen("audio_dump.txt", "w");
+        const OSTask* t = (const OSTask*)&dmem_task[0xFC0];
+        uint32_t ptr = (uint32_t)(uintptr_t)t->t.data_ptr & 0xFFFFFF, size = t->t.data_size;
+        for (uint32_t i = 0; i < size; i += 8) fprintf(f, "cmd %08x %08x\n", *(uint32_t*)((uint8_t*)lb.data() + ptr + i), *(uint32_t*)((uint8_t*)lb.data() + ptr + i + 4));
+        for (size_t i = 0; i < N; i++) if (lw[i] != lb[i] || hw[i] != hb[i]) fprintf(f, "w %zx %d %d %d\n", i * 2, lb[i], lw[i], hw[i]);
+        fclose(f);
+    }
+    if (maxd > worst) { worst = maxd; fprintf(stderr, "audio task %d: new worst difference %d (%zu samples)\n", tasks, maxd, diff); }
+    if (tasks % 200 == 0) fprintf(stderr, "audio compare: %d tasks, %d with differences, worst %d\n", tasks, bad, worst);
+    return r;
+}
+#define MI64_AUDIO_UCODE mi64_audio_compare
+#else
+extern RspUcodeFunc aspMain;
+#define MI64_AUDIO_UCODE aspMain
+#endif
 
 RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
     switch (task->t.type) {
     case M_AUDTASK:
-        return aspMain;
+        return MI64_AUDIO_UCODE;
 
     /*
     case M_NJPEGTASK:
@@ -397,6 +476,19 @@ RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
 extern "C" void recomp_entrypoint(uint8_t * rdram, recomp_context * ctx);
 gpr get_entrypoint_address();
 
+#ifdef MI64_LIVE
+#include "mi64_live.hpp"
+// Runs on the game thread once the ROM is loaded, before the game's own code starts: builds the
+// game's code from the player's ROM (the app itself contains none).
+static void mi64_on_init(uint8_t*, recomp_context*) {
+    std::string err;
+    if (!mi64::recompile_game(err)) {
+        ultramodern::error_handling::message_box(("Couldn't prepare the game from your ROM: " + err).c_str());
+        std::_Exit(1);
+    }
+}
+#endif
+
 // array of supported GameEntry objects
 std::vector<recomp::GameEntry> supported_games = {
 	{
@@ -408,6 +500,9 @@ std::vector<recomp::GameEntry> supported_games = {
         .is_enabled = true,
         .entrypoint_address = get_entrypoint_address(),
         .entrypoint = recomp_entrypoint,
+#ifdef MI64_LIVE
+        .on_init_callback = mi64_on_init,
+#endif
 	}
 };
 

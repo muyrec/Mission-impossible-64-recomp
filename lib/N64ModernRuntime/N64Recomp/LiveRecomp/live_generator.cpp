@@ -521,7 +521,9 @@ void N64Recomp::LiveGenerator::process_binary_op(const BinaryOp& op, const Instr
         sljit_emit_fop2(this->compiler, op, dst, dstw, src1, src1w, src2, src2w);
     };
 
-    auto do_load_op = [dst, dstw, src1, src1w, src2, src2w, this](sljit_s32 op, int address_xor) {
+    // lwc1 writes only the low 32 bits of the float register: the high half holds the odd register in FR=0 mode.
+    bool output_u32l = is_fpr_u32l(op.output);
+    auto do_load_op = [dst, dstw, src1, src1w, src2, src2w, output_u32l, this](sljit_s32 op, int address_xor) {
         // TODO 0 immediate optimization.
 
         // Add the base and immediate into the arithemtic temp.
@@ -536,7 +538,7 @@ void N64Recomp::LiveGenerator::process_binary_op(const BinaryOp& op, const Instr
         sljit_emit_op1(compiler, op, Registers::arithmetic_temp1, 0, SLJIT_MEM2(Registers::rdram, Registers::arithmetic_temp1), 0);
 
         // Move the arithmetic temp into the destination.
-        sljit_emit_op1(compiler, SLJIT_MOV, dst, dstw, Registers::arithmetic_temp1, 0);
+        sljit_emit_op1(compiler, output_u32l ? SLJIT_MOV32 : SLJIT_MOV, dst, dstw, Registers::arithmetic_temp1, 0);
     };
 
     auto do_compare_op = [cmp_unsigned, dst, dstw, src1, src1w, src2, src2w, this](sljit_s32 op_unsigned, sljit_s32 op_signed) {
@@ -756,23 +758,25 @@ void N64Recomp::LiveGenerator::process_binary_op(const BinaryOp& op, const Instr
         case BinaryOpType::GreaterEq:
             do_compare_op(SLJIT_GREATER_EQUAL, SLJIT_SIG_GREATER_EQUAL);
             break;
+        // MIPS c.eq/c.lt/c.le are false when either operand is NaN: use sljit's ordered comparisons
+        // (the plain SLJIT_F_* comparisons are unspecified for NaN).
         case BinaryOpType::EqualFloat:
-            do_float_compare_op(SLJIT_F_EQUAL, SLJIT_SET_F_EQUAL, false);
+            do_float_compare_op(SLJIT_ORDERED_EQUAL, SLJIT_SET_ORDERED_EQUAL, false);
             break;
         case BinaryOpType::LessFloat:
-            do_float_compare_op(SLJIT_F_LESS, SLJIT_SET_F_LESS, false);
+            do_float_compare_op(SLJIT_ORDERED_LESS, SLJIT_SET_ORDERED_LESS, false);
             break;
         case BinaryOpType::LessEqFloat:
-            do_float_compare_op(SLJIT_F_LESS_EQUAL, SLJIT_SET_F_LESS_EQUAL, false);
+            do_float_compare_op(SLJIT_ORDERED_LESS_EQUAL, SLJIT_SET_ORDERED_LESS_EQUAL, false);
             break;
         case BinaryOpType::EqualDouble:
-            do_float_compare_op(SLJIT_F_EQUAL, SLJIT_SET_F_EQUAL, true);
+            do_float_compare_op(SLJIT_ORDERED_EQUAL, SLJIT_SET_ORDERED_EQUAL, true);
             break;
         case BinaryOpType::LessDouble:
-            do_float_compare_op(SLJIT_F_LESS, SLJIT_SET_F_LESS, true);
+            do_float_compare_op(SLJIT_ORDERED_LESS, SLJIT_SET_ORDERED_LESS, true);
             break;
         case BinaryOpType::LessEqDouble:
-            do_float_compare_op(SLJIT_F_LESS_EQUAL, SLJIT_SET_F_LESS_EQUAL, true);
+            do_float_compare_op(SLJIT_ORDERED_LESS_EQUAL, SLJIT_SET_ORDERED_LESS_EQUAL, true);
             break;
         case BinaryOpType::False:
             // Load 0 into condition destination
@@ -1126,8 +1130,10 @@ void N64Recomp::LiveGenerator::process_unary_op(const UnaryOp& op, const Instruc
             emit_l_from_d_func(do_floor_l_d);
             break;
         case UnaryOpType::None:
-            // Only write 32 bits to the output is a fpr u32l operand.
-            if (is_fpr_u32l(op.output)) {
+            // Only write 32 bits to the output if it's a 32-bit float register value (single float or u32l/u32h),
+            // so that the other half of the register (the odd register in FR=0 mode) is left alone.
+            if (is_fpr_u32l(op.output) || op.output == Operand::Fd || op.output == Operand::Fs || op.output == Operand::Ft ||
+                op.output == Operand::FdU32H || op.output == Operand::FsU32H || op.output == Operand::FtU32H) {
                 jit_op = SLJIT_MOV32;
             }
             else {
@@ -1322,6 +1328,17 @@ void N64Recomp::LiveGenerator::emit_function_start(const std::string& function_n
     }
 }
 
+void N64Recomp::LiveGenerator::emit_instruction_hook(size_t func_index, size_t instr_index) const {
+    auto it = inputs.instruction_hooks.find((uint64_t(func_index) << 32) | instr_index);
+    if (it == inputs.instruction_hooks.end() || inputs.run_hook == nullptr) {
+        return;
+    }
+    sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, Registers::rdram, 0, SLJIT_IMM, rdram_offset);
+    sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, Registers::ctx, 0);
+    sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, it->second);
+    sljit_emit_icall(compiler, SLJIT_CALL, SLJIT_ARGS3V(P, P, W), SLJIT_IMM, sljit_sw(inputs.run_hook));
+}
+
 void N64Recomp::LiveGenerator::emit_function_end() const {
     // Check that all jumps have been paired to a label.
     if (!context->pending_jumps.empty()) {
@@ -1431,6 +1448,12 @@ void N64Recomp::LiveGenerator::emit_function_call(const Context&, size_t functio
     // Load rdram and ctx into R0 and R1.
     sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, Registers::rdram, 0, SLJIT_IMM, rdram_offset);
     sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, Registers::ctx, 0);
+    // Functions provided natively by the runtime are called directly.
+    auto native_find = inputs.native_functions.find(function_index);
+    if (native_find != inputs.native_functions.end()) {
+        sljit_emit_icall(compiler, SLJIT_CALL, SLJIT_ARGS2V(P, P), SLJIT_IMM, sljit_sw(native_find->second));
+        return;
+    }
     // Call the function and save the jump to set its label later on.
     sljit_jump* call_jump = sljit_emit_call(compiler, SLJIT_CALL, SLJIT_ARGS2V(P, P));
     context->inner_calls.emplace_back(InnerCall{ .target_func_index = function_index, .jump = call_jump });

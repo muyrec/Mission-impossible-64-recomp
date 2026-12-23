@@ -126,6 +126,7 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
         fmt::print(output_file, "    ");
     };
 
+    generator.emit_instruction_hook(func_index, instr_index);
     auto hook_find = func.function_hooks.find(instr_index);
     if (hook_find != func.function_hooks.end()) {
         fmt::print(output_file, "    {}\n", hook_find->second);

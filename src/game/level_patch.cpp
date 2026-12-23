@@ -36,8 +36,10 @@
 #include <windows.h>
 #endif
 
-extern "C" void func_8006B790(uint8_t* rdram, recomp_context* ctx);  // game malloc(size)
-extern "C" void func_8006B8F8(uint8_t* rdram, recomp_context* ctx);  // game free(ptr)
+// The game's malloc(size) and free(ptr), looked up by address (the game code is built at run time).
+extern "C" recomp_func_t* get_function(int32_t vram);
+static void func_8006B790(uint8_t* rdram, recomp_context* ctx) { get_function((int32_t)0x8006B790)(rdram, ctx); }
+static void func_8006B8F8(uint8_t* rdram, recomp_context* ctx) { get_function((int32_t)0x8006B8F8)(rdram, ctx); }
 
 namespace recomp { void write_rom(uint32_t offset, const uint8_t* data, size_t n); }
 
