@@ -18,9 +18,9 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "MI64 Recomp"
-      VALUE "FileVersion", "1.1.0"
+      VALUE "FileVersion", "1.1.1"
       VALUE "ProductName", "MI64 Recomp"
-      VALUE "ProductVersion", "1.1.0"
+      VALUE "ProductVersion", "1.1.1"
       VALUE "OriginalFilename", "MI64Recomp.exe"
     END
   END

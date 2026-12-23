@@ -92,6 +92,21 @@ extern "C" void recomp_get_target_aspect_ratio(uint8_t* rdram, recomp_context* c
     }
 }
 
+// How much wider than 4:3 the picture is shown (1.0 when not expanded). The game hides objects and
+// level pieces outside its own 4:3 view, so with a widescreen picture its view cone is widened by this.
+extern "C" float mi64_display_widen() {
+    ultramodern::renderer::GraphicsConfig graphics_config = ultramodern::renderer::get_graphics_config();
+    if (graphics_config.ar_option != ultramodern::renderer::AspectRatio::Expand) {
+        return 1.0f;
+    }
+    int width, height;
+    recompui::get_window_size(width, height);
+    if (width <= 0 || height <= 0) {
+        return 1.0f;
+    }
+    return std::max(1.0f, (static_cast<float>(width) / height) / (4.0f / 3.0f));
+}
+
 extern "C" void recomp_get_targeting_mode(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, static_cast<int>(goemon64::get_targeting_mode()));
 }

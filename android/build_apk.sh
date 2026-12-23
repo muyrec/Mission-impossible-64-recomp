@@ -12,7 +12,7 @@ APP="$HERE/app/src/main"
 python3 - "$APP/AndroidManifest.xml" "$W/AndroidManifest.xml" <<'PY'
 import sys, re
 s = open(sys.argv[1]).read()
-s = s.replace('<manifest ', '<manifest package="com.mi64.recomp" android:versionCode="8" android:versionName="1.1.0" ', 1)
+s = s.replace('<manifest ', '<manifest package="com.mi64.recomp" android:versionCode="9" android:versionName="1.1.1" ', 1)
 s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />', s, count=1)
 open(sys.argv[2], 'w').write(s)
 PY

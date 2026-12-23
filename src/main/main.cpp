@@ -71,7 +71,7 @@ extern "C" void mi64_set_level_patch_path(const char*);
 // Defined by the build from the release tag (see CMakeLists.txt / build.gradle).
 // The fallback only applies to local host builds that don't pass it in.
 #ifndef GOEMON_VERSION_STRING
-#define GOEMON_VERSION_STRING "1.1.0"
+#define GOEMON_VERSION_STRING "1.1.1"
 #endif
 const std::string version_string = GOEMON_VERSION_STRING;
 
