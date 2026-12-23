@@ -1,0 +1,208 @@
+#ifndef __ultramodern_HPP__
+#define __ultramodern_HPP__
+
+#include <thread>
+#include <cassert>
+#include <stdexcept>
+#include <span>
+#include <chrono>
+#include <filesystem>
+
+#undef MOODYCAMEL_DELETE_FUNCTION
+#define MOODYCAMEL_DELETE_FUNCTION = delete
+#include "lightweightsemaphore.h"
+
+#include "ultra64.h"
+
+#include "ultramodern/error_handling.hpp"
+#include "ultramodern/events.hpp"
+#include "ultramodern/input.hpp"
+#include "ultramodern/renderer_context.hpp"
+#include "ultramodern/rsp.hpp"
+#include "ultramodern/threads.hpp"
+
+struct UltraThreadContext {
+    std::thread host_thread;
+    moodycamel::LightweightSemaphore running;
+    moodycamel::LightweightSemaphore initialized;
+};
+
+namespace ultramodern {
+
+constexpr uint32_t save_size = 1024 * 1024 / 8; // Maximum save size, 1Mbit for flash
+
+// Initialization.
+void preinit(RDRAM_ARG renderer::WindowHandle window_handle);
+void init_saving(RDRAM_ARG1);
+void init_events(RDRAM_ARG renderer::WindowHandle window_handle);
+void init_timers(RDRAM_ARG1);
+void init_thread_cleanup();
+
+// Saving
+void change_save_file(const std::u8string& subfolder, const std::u8string& name);
+std::filesystem::path get_save_file_path();
+
+// Where a game's save file WOULD live, without requiring init_saving() to have
+// run. get_save_file_path() reports the live path and is empty until the game
+// starts, so anything that touches save files before then -- importing one, for
+// instance -- needs this instead. Single source of truth for the layout: the
+// live path is built from it too.
+std::filesystem::path get_save_file_path_for(const std::u8string& subfolder, const std::u8string& name);
+
+// Save observation hooks.
+//
+// Both are optional, default to unset, and carry no policy: librecomp reports
+// what happened to the save data and the game decides what it means. Set them
+// during startup, before init_saving() spawns the saving thread; they are not
+// designed to be swapped while the game is running.
+
+// Invoked whenever the guest mutates the save buffer, with the affected buffer
+// offset and byte count. Runs on the GUEST thread, after the mutation has been
+// published to the save buffer but BEFORE the saving thread is signalled --
+// deliberately, so that any state the callback sets is already visible to the
+// first flush that can contain this write. Signalling first would let that
+// flush race ahead of the callback. Fired by every mutating path uniformly --
+// pak/sram writes, flash page writes, and flash erases -- so "the guest changed
+// the save data" is the whole contract.
+using save_write_callback_t = void (*)(uint32_t offset, uint32_t count);
+void set_save_write_callback(save_write_callback_t callback);
+
+// Invoked after the save file has been written and finalized on disk, and only
+// when that succeeded. Runs on the SAVING thread; `path` is the file just
+// finalized, so it is safe to read or copy from within the callback.
+using save_flush_callback_t = void (*)(const std::filesystem::path& path);
+void set_save_flush_callback(save_flush_callback_t callback);
+
+// Thread queues.
+constexpr PTR(PTR(OSThread)) running_queue = (PTR(PTR(OSThread)))-1;
+
+void thread_queue_insert(RDRAM_ARG PTR(PTR(OSThread)) queue, PTR(OSThread) toadd);
+PTR(OSThread) thread_queue_pop(RDRAM_ARG PTR(PTR(OSThread)) queue);
+bool thread_queue_remove(RDRAM_ARG PTR(PTR(OSThread)) queue_, PTR(OSThread) t_);
+bool thread_queue_empty(RDRAM_ARG PTR(PTR(OSThread)) queue);
+PTR(OSThread) thread_queue_peek(RDRAM_ARG PTR(PTR(OSThread)) queue);
+
+// Message queues.
+void enqueue_external_message(PTR(OSMesgQueue) mq, OSMesg msg, bool jam, bool requeue_if_blocked);
+void wait_for_external_message(RDRAM_ARG1);
+void wait_for_external_message_timed(RDRAM_ARG1, u32 millis);
+
+// Thread scheduling.
+void check_running_queue(RDRAM_ARG1);
+void run_next_thread_and_wait(RDRAM_ARG1);
+void resume_thread_and_wait(RDRAM_ARG OSThread* t);
+void schedule_running_thread(RDRAM_ARG PTR(OSThread) t);
+void cleanup_thread(UltraThreadContext* thread_context);
+struct thread_terminated : std::exception {};
+
+enum class ThreadPriority {
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+    Critical
+};
+
+void set_native_thread_name(const std::string& name);
+void set_native_thread_priority(ThreadPriority pri);
+PTR(OSThread) this_thread();
+void set_main_thread();
+bool is_game_thread();
+void submit_rsp_task(RDRAM_ARG PTR(OSTask) task);
+void send_si_message();
+uint32_t get_speed_multiplier();
+
+// Time
+std::chrono::high_resolution_clock::time_point get_start();
+std::chrono::high_resolution_clock::duration time_since_start();
+void measure_input_latency();
+void sleep_milliseconds(uint32_t millis);
+void sleep_until(const std::chrono::high_resolution_clock::time_point& time_point);
+
+// Graphics
+uint32_t get_target_framerate(uint32_t original);
+uint32_t get_display_refresh_rate();
+float get_resolution_scale();
+void trigger_config_action();
+
+// Audio
+void init_audio();
+void set_audio_frequency(uint32_t freq);
+void queue_audio_buffer(RDRAM_ARG PTR(s16) audio_data, uint32_t byte_count);
+uint32_t get_remaining_audio_bytes();
+
+struct audio_callbacks_t {
+    using queue_samples_t = void(int16_t*, size_t);
+    using get_samples_remaining_t = size_t();
+    using set_frequency_t = void(uint32_t);
+    queue_samples_t* queue_samples;
+    get_samples_remaining_t* get_frames_remaining;
+    set_frequency_t* set_frequency;
+};
+
+// TODO: Most of the members of this struct are not used by ultramodern. Should we move them to librecomp instead?
+struct gfx_callbacks_t {
+    using gfx_data_t = void*;
+    using create_gfx_t = gfx_data_t();
+    using create_window_t = renderer::WindowHandle(gfx_data_t);
+    using update_gfx_t = void(gfx_data_t);
+
+    create_gfx_t* create_gfx;
+    create_window_t* create_window;
+    update_gfx_t* update_gfx;
+};
+
+bool is_game_started();
+void quit();
+
+// App lifecycle pause gate (used on Android for background/foreground).
+//
+// set_app_paused(true) is called from the platform event pump when the app is
+// backgrounded; the VI thread (the emulation heartbeat) blocks at a safe point
+// so no further VI/AI messages are produced and the whole emulation quiesces.
+// set_app_paused(false) wakes it. is_app_paused() is consulted by threads that
+// must not run against a torn-down surface while backgrounded.
+//
+// quit() clears the pause and wakes any parked thread so shutdown never
+// deadlocks on a paused VI thread.
+void set_app_paused(bool paused);
+bool is_app_paused();
+
+// Set the global `exited` flag and wake the pause gate. quit() must use this
+// (not a bare exited.store) so `exited` is written under the same mutex the
+// pause predicate reads it under -- see set_exited_and_wake() in events.cpp.
+void set_exited_and_wake();
+
+void join_event_threads();
+void join_thread_cleaner_thread();
+void join_saving_thread();
+
+void set_audio_callbacks(const audio_callbacks_t& callbacks);
+
+/**
+ * Register all the callbacks used by `ultramodern`, most of them being optional.
+ *
+ * The following arguments contain mandatory callbacks that need to be registered (i.e., can't be `nullptr`):
+ * - `rsp_callbacks`
+ * - `renderer_callbacks`
+ *
+ * It must be called only once and it must be called before `ultramodern::preinit`.
+ */
+void set_callbacks(
+    const rsp::callbacks_t& rsp_callbacks,
+    const renderer::callbacks_t& renderer_callbacks,
+    const audio_callbacks_t& audio_callbacks,
+    const input::callbacks_t& input_callbacks,
+    const gfx_callbacks_t& gfx_callbacks,
+    const events::callbacks_t& events_callbacks,
+    const error_handling::callbacks_t& error_handling_callbacks,
+    const threads::callbacks_t& threads_callbacks
+);
+} // namespace ultramodern
+
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+
+#define debug_printf(...)
+//#define debug_printf(...) printf(__VA_ARGS__);
+
+#endif

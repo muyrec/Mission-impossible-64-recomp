@@ -1,0 +1,124 @@
+<template name="config-menu__cheats">
+    <head>
+    </head>
+    <body>
+        <form class="config__form" id="conf-cheats__form">
+            <div class="config__hz-wrapper" id="conf-cheats__hz-wrapper">
+                <div class="config__wrapper" data-event-mouseout="set_cur_config_index(-1)" id="conf-cheats__wrapper">
+                    <p class="config-option__title" style="margin-bottom: 12dp;">
+                        <b>Note:</b> cheats write to the game's memory every frame while they are on. Turning one off stops it, but anything it already changed (ammo, health) stays until the game changes it back.
+                    </p>
+
+                    <!-- Infinite Health -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(0)" id="conf-cheats__infinite_health">
+                        <label class="config-option__title">Infinite Health</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(0)"
+                                name="infinite_health_mode" data-checked="infinite_health_mode" value="On" id="infinite_health_enabled"
+                                style="nav-up: #tab_cheats; nav-down: #invincibility_enabled" />
+                            <label class="config-option__tab-label" for="infinite_health_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(0)"
+                                name="infinite_health_mode" data-checked="infinite_health_mode" value="Off" id="infinite_health_disabled"
+                                style="nav-up: #tab_cheats; nav-down: #invincibility_disabled" />
+                            <label class="config-option__tab-label" for="infinite_health_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Invincibility -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(1)" id="conf-cheats__invincibility">
+                        <label class="config-option__title">Invincibility</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(1)"
+                                name="invincibility_mode" data-checked="invincibility_mode" value="On" id="invincibility_enabled"
+                                style="nav-up: #infinite_health_enabled; nav-down: #infinite_ammo_enabled" />
+                            <label class="config-option__tab-label" for="invincibility_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(1)"
+                                name="invincibility_mode" data-checked="invincibility_mode" value="Off" id="invincibility_disabled"
+                                style="nav-up: #infinite_health_disabled; nav-down: #infinite_ammo_disabled" />
+                            <label class="config-option__tab-label" for="invincibility_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Infinite Ammo -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(2)" id="conf-cheats__infinite_ammo">
+                        <label class="config-option__title">Infinite Ammo</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(2)"
+                                name="infinite_ammo_mode" data-checked="infinite_ammo_mode" value="On" id="infinite_ammo_enabled"
+                                style="nav-up: #invincibility_enabled; nav-down: #turbo_mode_enabled" />
+                            <label class="config-option__tab-label" for="infinite_ammo_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(2)"
+                                name="infinite_ammo_mode" data-checked="infinite_ammo_mode" value="Off" id="infinite_ammo_disabled"
+                                style="nav-up: #invincibility_disabled; nav-down: #turbo_mode_disabled" />
+                            <label class="config-option__tab-label" for="infinite_ammo_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Turbo Mode -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(3)" id="conf-cheats__turbo_mode">
+                        <label class="config-option__title">Turbo Mode</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(3)"
+                                name="turbo_mode_mode" data-checked="turbo_mode_mode" value="On" id="turbo_mode_enabled"
+                                style="nav-up: #infinite_ammo_enabled; nav-down: #show_timer_enabled" />
+                            <label class="config-option__tab-label" for="turbo_mode_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(3)"
+                                name="turbo_mode_mode" data-checked="turbo_mode_mode" value="Off" id="turbo_mode_disabled"
+                                style="nav-up: #infinite_ammo_disabled; nav-down: #show_timer_disabled" />
+                            <label class="config-option__tab-label" for="turbo_mode_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Show Timer -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(4)" id="conf-cheats__show_timer">
+                        <label class="config-option__title">Show Timer</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)"
+                                name="show_timer_mode" data-checked="show_timer_mode" value="On" id="show_timer_enabled"
+                                style="nav-up: #turbo_mode_enabled; nav-down: #big_head_enabled" />
+                            <label class="config-option__tab-label" for="show_timer_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(4)"
+                                name="show_timer_mode" data-checked="show_timer_mode" value="Off" id="show_timer_disabled"
+                                style="nav-up: #turbo_mode_disabled; nav-down: #big_head_disabled" />
+                            <label class="config-option__tab-label" for="show_timer_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Big Head Mode -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(5)" id="conf-cheats__big_head">
+                        <label class="config-option__title">Big Head Mode</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(5)"
+                                name="big_head_mode" data-checked="big_head_mode" value="On" id="big_head_enabled"
+                                style="nav-up: #show_timer_enabled; nav-down: #kid_mode_enabled" />
+                            <label class="config-option__tab-label" for="big_head_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(5)"
+                                name="big_head_mode" data-checked="big_head_mode" value="Off" id="big_head_disabled"
+                                style="nav-up: #show_timer_disabled; nav-down: #kid_mode_disabled" />
+                            <label class="config-option__tab-label" for="big_head_disabled">Off</label>
+                        </div>
+                    </div>
+                    <!-- Kid Mode -->
+                    <div class="config-option" data-event-mouseover="set_cur_config_index(6)" id="conf-cheats__kid_mode">
+                        <label class="config-option__title">Kid Mode</label>
+                        <div class="config-option__list">
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)"
+                                name="kid_mode_mode" data-checked="kid_mode_mode" value="On" id="kid_mode_enabled"
+                                style="nav-up: #big_head_enabled; nav-down: #kid_mode_enabled" />
+                            <label class="config-option__tab-label" for="kid_mode_enabled">On</label>
+                            <input type="radio" data-event-blur="set_cur_config_index(-1)" data-event-focus="set_cur_config_index(6)"
+                                name="kid_mode_mode" data-checked="kid_mode_mode" value="Off" id="kid_mode_disabled"
+                                style="nav-up: #big_head_disabled; nav-down: #kid_mode_disabled" />
+                            <label class="config-option__tab-label" for="kid_mode_disabled">Off</label>
+                        </div>
+                    </div>
+                </div>
+                <!-- Descriptions -->
+                <div class="config__wrapper">
+                    <p data-if="cur_config_index == 0">Health stays at the maximum for your difficulty.</p>
+                    <p data-if="cur_config_index == 1">Ethan can't be hurt.</p>
+                    <p data-if="cur_config_index == 2">Keeps every weapon slot at 99 rounds.</p>
+                    <p data-if="cur_config_index == 3">Ethan moves faster.</p>
+                    <p data-if="cur_config_index == 4">Shows the level timer.</p>
+                    <p data-if="cur_config_index == 5">Big heads for everyone.</p>
+                    <p data-if="cur_config_index == 6">Everyone is kid-sized. Overrides Big Head Mode.</p>
+                </div>
+            </div>
+        </form>
+    </body>
+</template>
