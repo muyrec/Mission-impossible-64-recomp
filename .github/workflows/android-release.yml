@@ -115,7 +115,7 @@ jobs:
           echo "Release $TAG -> versionName=$VNAME versionCode=$VCODE prerelease=$PRERELEASE"
 
       - name: ccache
-        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           # Release-only cache namespace. Signed release builds must not restore a
           # ccache populated by the debug workflow, which runs in the lower-trust
