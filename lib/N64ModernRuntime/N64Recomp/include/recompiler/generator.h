@@ -31,6 +31,8 @@ namespace N64Recomp {
         virtual void process_unary_op(const UnaryOp& op, const InstructionContext& ctx) const = 0;
         virtual void process_store_op(const StoreOp& op, const InstructionContext& ctx) const = 0;
         virtual void emit_function_start(const std::string& function_name, size_t func_index) const = 0;
+        // Called before an instruction that has a hook (mi64: live generator calls a native hook here).
+        virtual void emit_instruction_hook(size_t func_index, size_t instr_index) const { (void)func_index; (void)instr_index; }
         virtual void emit_function_end() const = 0;
         virtual void emit_function_call_lookup(uint32_t addr) const = 0;
         virtual void emit_function_call_by_register(int reg) const = 0;
@@ -69,6 +71,7 @@ namespace N64Recomp {
         void process_binary_op(const BinaryOp& op, const InstructionContext& ctx) const final;
         void process_unary_op(const UnaryOp& op, const InstructionContext& ctx) const final;
         void process_store_op(const StoreOp& op, const InstructionContext& ctx) const final;
+        void emit_instruction_hook(size_t, size_t) const final {}
         void emit_function_start(const std::string& function_name, size_t func_index) const final;
         void emit_function_end() const final;
         void emit_function_call_lookup(uint32_t addr) const final;

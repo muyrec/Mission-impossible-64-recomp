@@ -1,0 +1,2 @@
+f4b0ed81088caf0bc5c562da552137efbc5afb67aabbd40eed859ccdab34fc99  MI64-Recomp-Android-1.1.0.apk
+b63b1ce67ceb9455fa4ce75ffe26ef0547c78324dc5b0f4a2c941d9fa9120a1f  MI64-Recomp-Windows-1.1.0.zip

@@ -86,6 +86,11 @@ namespace N64Recomp {
         // Maps section index in the generated code to original section index. Used by regenerated
         // code to relocate using the corresponding original section's address.
         std::vector<size_t> original_section_indices;
+        // Maps function index in recompiler context to a native function to call instead (for functions
+        // that are ignored because the runtime provides them, such as libultra replacements).
+        std::unordered_map<size_t, recomp_func_t*> native_functions;
+        // Maps (function index << 32 | instruction index) to a hook slot passed to run_hook before that instruction.
+        std::unordered_map<uint64_t, size_t> instruction_hooks;
     };
     class LiveGenerator final : public Generator {
     public:
@@ -102,6 +107,7 @@ namespace N64Recomp {
         void process_unary_op(const UnaryOp& op, const InstructionContext& ctx) const final;
         void process_store_op(const StoreOp& op, const InstructionContext& ctx) const final;
         void emit_function_start(const std::string& function_name, size_t func_index) const final;
+        void emit_instruction_hook(size_t func_index, size_t instr_index) const final;
         void emit_function_end() const final;
         void emit_function_call_lookup(uint32_t addr) const final;
         void emit_function_call_by_register(int reg) const final;
