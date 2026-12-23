@@ -71,7 +71,7 @@ extern "C" void mi64_set_level_patch_path(const char*);
 // Defined by the build from the release tag (see CMakeLists.txt / build.gradle).
 // The fallback only applies to local host builds that don't pass it in.
 #ifndef GOEMON_VERSION_STRING
-#define GOEMON_VERSION_STRING "1.1.1"
+#define GOEMON_VERSION_STRING "1.1.2"
 #endif
 const std::string version_string = GOEMON_VERSION_STRING;
 
@@ -1064,5 +1064,10 @@ int main(int argc, char** argv) {
     timeEndPeriod(1);
 #endif
 
-    return EXIT_SUCCESS;
+    // Saves have been written by now. End the process straight away: game threads parked in the scheduler are
+    // never joined, and running global destructors (or, on Android, keeping the process alive) under them
+    // caused crashes when closing the app.
+    fflush(stdout);
+    fflush(stderr);
+    std::_Exit(EXIT_SUCCESS);
 }
