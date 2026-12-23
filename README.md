@@ -11,6 +11,23 @@ There is no emulator.
 > game code (`RecompiledFuncs/`, `rsp/aspMain.cpp`) is generated on your own machine
 > from that ROM and must never be committed.
 
+## Download
+
+| What | Link |
+|---|---|
+| Source code (zip) | [Download main.zip](https://github.com/muyrec/Mission-impossible-64-recomp/archive/refs/heads/main.zip) |
+| Source code (git) | `git clone https://github.com/muyrec/Mission-impossible-64-recomp.git` |
+| MI64 Level Editor (Android APK and Windows) | [Mission-impossible-64-level-editor](https://github.com/muyrec/Mission-impossible-64-level-editor) |
+
+**There is no ready-made APK or `.exe` for the game here.** A built copy would contain
+code recompiled from the game, so it can't be shared. Build your own from your ROM by following
+[BUILDING.md](BUILDING.md). The finished app asks for that same ROM the first time it starts.
+
+**Requirements for the built app**
+
+- Android: Android 9 or later, 64-bit (`arm64-v8a`), Vulkan-capable GPU
+- Windows: 64-bit Windows 7 SP1, 8.1, 10 or 11, Vulkan-capable GPU
+
 ## Features
 
 - Landscape, full-screen play on Android, with on-screen or gamepad controls
