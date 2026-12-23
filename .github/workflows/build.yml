@@ -1,0 +1,134 @@
+# Builds the MI64 Recomp Android APK and Windows program on every push to main.
+#
+# No ROM is needed: the apps contain no game code. They recompile it from the player's own ROM
+# when the game starts. The APKs built here are signed with a throwaway key made during the
+# build, so they're for testing only; install the releases in downloads/ to keep your saves.
+
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'downloads/**'
+      - '.gitignore'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android APK (arm64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Guard dual source blending gating
+        run: |
+          ./.github/scripts/check-dual-src-blend.sh
+          ./.github/scripts/test-dual-src-blend-guard.sh
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang lld llvm zip
+
+      - name: Build host file_to_c
+        run: |
+          mkdir -p build-host-tools
+          clang++ -std=c++17 -O2 lib/rt64/src/tools/file_to_c/file_to_c.cpp -o build-host-tools/file_to_c
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
+        with:
+          packages: platform-tools
+
+      - name: Install NDK, build-tools and platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;27.1.12297006" "build-tools;35.0.0" "platforms;android-34"
+
+      - name: Build native library
+        run: |
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_SDK_ROOT/ndk/27.1.12297006/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DGOEMON_FILE_TO_C=$PWD/build-host-tools/file_to_c
+          cmake --build build-android --target Goemon64Recompiled
+
+      - name: Package APK
+        run: android/build_apk.sh build-android
+
+      - name: Upload APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: MI64Recomp-android-${{ github.sha }}
+          path: android/out/MI64Recomp.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows program (x64)
+    runs-on: ubuntu-24.04
+    env:
+      SDL2_VERSION: '2.30.9'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang lld llvm zip \
+            g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev
+
+      - name: Get SDL2 (MinGW development package)
+        run: |
+          mkdir -p third_party
+          curl -fsSL -o sdl2.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-mingw.tar.gz"
+          tar -xzf sdl2.tar.gz -C third_party
+
+      - name: Build host file_to_c
+        run: |
+          mkdir -p build-host-tools
+          clang++ -std=c++17 -O2 lib/rt64/src/tools/file_to_c/file_to_c.cpp -o build-host-tools/file_to_c
+
+      - name: Build
+        run: |
+          cmake -S . -B build-win64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/tools/mingw-clang-x64.cmake \
+            -DMI64_MINGW=ON -DCMAKE_BUILD_TYPE=Release \
+            -DMI64_SDL2_DIR=$PWD/third_party/SDL2-${SDL2_VERSION}/x86_64-w64-mingw32 \
+            -DGOEMON_FILE_TO_C=$PWD/build-host-tools/file_to_c
+          cmake --build build-win64 --target Goemon64Recompiled
+
+      - name: Package
+        run: |
+          mkdir -p "out/MI64 Recomp"
+          cp build-win64/MI64Recomp.exe recompcontrollerdb.txt "out/MI64 Recomp/"
+          cp -r assets "out/MI64 Recomp/"
+          rm -rf "out/MI64 Recomp/assets/scss" "out/MI64 Recomp/assets/ChiaroBold.otf" "out/MI64 Recomp/assets/ChiaroNormal.otf"
+          cp COPYING "out/MI64 Recomp/COPYING.txt"
+
+      - name: Upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: MI64Recomp-windows-${{ github.sha }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
