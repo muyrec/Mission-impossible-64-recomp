@@ -16,8 +16,8 @@ with graphics drawn by [RT64](https://github.com/rt64/rt64) on Vulkan.
 
 | What | File |
 |---|---|
-| Android app (APK) | [MI64-Recomp-Android-1.1.0.apk](downloads/MI64-Recomp-Android-1.1.0.apk) |
-| Windows program (zip) | [MI64-Recomp-Windows-1.1.0.zip](downloads/MI64-Recomp-Windows-1.1.0.zip) |
+| Android app (APK) | [MI64-Recomp-Android-1.1.2.apk](downloads/MI64-Recomp-Android-1.1.2.apk) |
+| Windows program (zip) | [MI64-Recomp-Windows-1.1.2.zip](downloads/MI64-Recomp-Windows-1.1.2.zip) |
 | Checksums | [SHA256SUMS.txt](downloads/SHA256SUMS.txt) |
 | Source code (zip) | [Download main.zip](https://github.com/muyrec/Mission-impossible-64-recomp/archive/refs/heads/main.zip) |
 | MI64 Level Editor (Android and Windows) | [Mission-impossible-64-level-editor](https://github.com/muyrec/Mission-impossible-64-level-editor) |

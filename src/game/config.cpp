@@ -55,7 +55,7 @@ constexpr auto msaa_default           = ultramodern::renderer::Antialiasing::Non
 #else
 constexpr auto msaa_default           = ultramodern::renderer::Antialiasing::MSAA2X;
 #endif
-constexpr auto rr_default             = ultramodern::renderer::RefreshRate::Display;
+constexpr auto rr_default             = ultramodern::renderer::RefreshRate::Original;
 constexpr auto hpfb_default           = ultramodern::renderer::HighPrecisionFramebuffer::Auto;
 // Framebuffer sync stays ON for everyone by default. Off is a workaround for GPU
 // drivers that crash performing it, and it costs framebuffer-effect accuracy, so

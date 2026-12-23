@@ -865,17 +865,8 @@ void recomp::start(
     ultramodern::join_thread_cleaner_thread();
     ultramodern::join_saving_thread();
     
-    // Free rdram.
-    bool free_failed;
-#ifdef _WIN32
-    // VirtualFree returns zero on failure.
-    free_failed = (VirtualFree(rdram, 0, MEM_RELEASE) == 0);
-#else
-    // munmap returns -1 on failure.
-    free_failed = (munmap(rdram, allocation_size) == -1);
-#endif
-
-    if (free_failed) {
-        printf("Failed to free rdram\n");
-    }
+    // MI64: rdram is deliberately not freed here. Game threads that are parked inside the scheduler are never
+    // joined, and they can still touch N64 memory while the app shuts down; unmapping it under them crashed the
+    // app on exit. The process ends right after this returns, so the system reclaims the memory.
+    (void)allocation_size;
 }

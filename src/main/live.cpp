@@ -6,6 +6,8 @@
 // live recompiler (the same recompiler that produces C at build time, but emitting machine code
 // directly). The hooks below are the same ones mi64.us.toml inserts into the C version.
 #include <chrono>
+#include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -71,6 +73,8 @@ enum class HookKind {
     YieldIfAnyGfxFlag,  // func_8006C2F0: yield while either graphics buffer flag is set
     FileLoadBegin,      // func_80068CF0 entry: level editor edits
     FileLoadEnd,        // func_80068CF0 end
+    ViewConeRecompute,  // func_80012D2C entry: rebuild the view cone every frame (the window shape can change)
+    ViewConeWiden,      // func_80012D2C: widen the view cone to the picture actually shown
 };
 struct HookDef { const char* func; uint32_t before_vram; HookKind kind; };
 static const HookDef hooks[] = {
@@ -84,7 +88,10 @@ static const HookDef hooks[] = {
     { "func_8000D798", 0x8000D7DC, HookKind::Yield },
     { "func_80068CF0", 0x80068CF0, HookKind::FileLoadBegin },
     { "func_80068CF0", 0x80068E7C, HookKind::FileLoadEnd },
+    { "func_80012D2C", 0x80012D2C, HookKind::ViewConeRecompute },
+    { "func_80012D2C", 0x80012DD4, HookKind::ViewConeWiden },
 };
+extern "C" float mi64_display_widen();
 
 static void run_hook(uint8_t* rdram, recomp_context* ctx, size_t index) {
     const gpr base = (gpr)(int32_t)0x800A0000;
@@ -104,6 +111,21 @@ static void run_hook(uint8_t* rdram, recomp_context* ctx, size_t index) {
     case HookKind::FileLoadEnd:
         mi64_file_load_end(rdram, ctx);
         break;
+    case HookKind::ViewConeRecompute:
+        // The game keeps the cone until the field of view or its 4:3/16:9 setting changes; mark the
+        // setting as changed so the cone follows the window too.
+        MEM_B(0x62A1, (gpr)(int32_t)0x80080000) = 0xFF;
+        break;
+    case HookKind::ViewConeWiden: {
+        // f2 = 1 + aspect^2 for the game's own picture. Use the aspect of what is really on screen,
+        // with a little margin so characters at the very edge are not dropped.
+        float widen = mi64_display_widen();
+        if (widen > 1.0f) {
+            float aspect = std::sqrt(std::max(ctx->f2.fl - 1.0f, 0.0f)) * widen * 1.05f;
+            ctx->f2.fl = 1.0f + aspect * aspect;
+        }
+        break;
+    }
     }
 }
 
